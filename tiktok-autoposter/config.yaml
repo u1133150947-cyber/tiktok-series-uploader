@@ -37,3 +37,8 @@ retry:
 # Запускать Chrome в фоновом режиме (без окна).
 # При первом запуске лучше false, чтобы увидеть процесс и пройти возможную капчу.
 headless: false
+
+# Браузер для загрузки: "firefox" или "chrome".
+# ВАЖНО: TikTok в 2026 сломан на Chrome (stale element reference при загрузке).
+# Используй firefox — установи Firefox с https://www.mozilla.org/firefox/
+browser: "firefox"
