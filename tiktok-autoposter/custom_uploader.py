@@ -211,6 +211,7 @@ def _click_publish(driver: webdriver.Firefox) -> None:
         try:
             btn.click()
             LOG.info("Нажал «Опубликовать»")
+            _confirm_publish_dialog(driver)
             return
         except (ElementClickInterceptedException, StaleElementReferenceException) as e:
             LOG.warning("Клик по «Опубликовать» перехвачен (%s), попытка %d/5", type(e).__name__, attempt + 1)
@@ -219,10 +220,70 @@ def _click_publish(driver: webdriver.Firefox) -> None:
                 btn = driver.find_element(By.XPATH, xp)
                 driver.execute_script("arguments[0].click();", btn)
                 LOG.info("Опубликовал JS-кликом")
+                _confirm_publish_dialog(driver)
                 return
             except WebDriverException:
                 pass
     raise RuntimeError("Не удалось кликнуть «Опубликовать»: оверлеи не закрываются")
+
+
+def _confirm_publish_dialog(driver: webdriver.Firefox) -> None:
+    """
+    После первого клика TikTok может показать модалку
+    «Продолжить публикацию? Ваше видео ещё проверяется ... [Отмена] [Опубликовать]».
+    Надо нажать красную «Опубликовать» внутри этой модалки.
+    """
+    # Текст заголовка, по которому ловим именно эту модалку
+    dialog_xp = (
+        "//*[contains(normalize-space(.), 'Продолжить публикацию')"
+        " or contains(normalize-space(.), 'Continue to post')"
+        " or contains(normalize-space(.), 'still being checked')"
+        " or contains(normalize-space(.), 'ещё проверяется')]"
+    )
+    deadline = time.time() + 15
+    found = False
+    while time.time() < deadline:
+        try:
+            els = driver.find_elements(By.XPATH, dialog_xp)
+            if any(e.is_displayed() for e in els):
+                found = True
+                break
+        except WebDriverException:
+            pass
+        time.sleep(1)
+    if not found:
+        return  # модалки не было — всё ок
+
+    LOG.info("Появилась модалка подтверждения публикации — подтверждаю")
+    confirm_xp = (
+        "//div[@role='dialog']//button[normalize-space()='Опубликовать']"
+        " | //div[@role='dialog']//button[normalize-space()='Post']"
+        " | //div[@role='dialog']//button[normalize-space()='Continue']"
+        " | //div[@role='dialog']//button[normalize-space()='Продолжить']"
+    )
+    # fallback без role=dialog (TikTok иногда использует обычный div)
+    confirm_xp_fb = (
+        "//button[normalize-space()='Опубликовать']"
+        " | //button[normalize-space()='Post']"
+    )
+    for attempt in range(6):
+        for xp in (confirm_xp, confirm_xp_fb):
+            try:
+                btns = [b for b in driver.find_elements(By.XPATH, xp) if b.is_displayed() and b.is_enabled()]
+                # Берём ПОСЛЕДНЮЮ — это та, что в модалке поверх основной
+                if btns:
+                    b = btns[-1]
+                    try:
+                        b.click()
+                    except (ElementClickInterceptedException, StaleElementReferenceException):
+                        driver.execute_script("arguments[0].click();", b)
+                    LOG.info("Подтвердил публикацию (попытка %d)", attempt + 1)
+                    time.sleep(3)
+                    return
+            except WebDriverException:
+                continue
+        time.sleep(2)
+    LOG.warning("Не смог подтвердить модалку публикации — возможно, видео уже ушло")
 
 
 def upload_video_custom(
