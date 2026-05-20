@@ -1,7 +1,7 @@
 # Путь к папке с роликами по умолчанию (используйте прямые слэши или двойные \\).
 # Можно оставить пустым ("") — тогда скрипт спросит путь при запуске.
 # Также можно передать флагом: --dir "C:/tiktok_pipeline/output/<папка>"
-folder: "C:/tiktok_pipeline/output/48_800_Rust-TEJrGbvxIPE"
+folder: "C:/tiktok_pipeline/output"
 
 # Файл с cookies (Netscape формат, экспорт расширением "Get cookies.txt LOCALLY")
 cookies: "cookies.txt"
