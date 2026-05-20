@@ -1,0 +1,40 @@
+# Путь к папке с роликами (используйте прямые слэши или двойные \\)
+folder: "C:/tiktok_pipeline/output/48_800_Rust-TEJrGbvxIPE"
+
+# Файл с cookies (Netscape формат, экспорт расширением "Get cookies.txt LOCALLY")
+cookies: "cookies.txt"
+
+# Файл для хранения прогресса (создаётся автоматически)
+state_file: "progress.json"
+
+# Шаблон описания. Доступные плейсхолдеры: {n}, {total}, {name}
+caption_template: "Rust survival — part {n}/{total}"
+
+# Хештеги (добавляются к описанию через пробел)
+hashtags:
+  - rust
+  - rustgame
+  - gaming
+  - survival
+  - fyp
+
+# Режим работы:
+#   once      — публикует один следующий невыложенный ролик и выходит
+#   all_now   — публикует все оставшиеся подряд с паузой interval_minutes
+#   interval  — то же, что all_now (синоним)
+mode: "interval"
+
+# Пауза между постами (минуты) в режимах all_now/interval
+interval_minutes: 180
+
+# Максимум постов за сутки (защита от лимитов TikTok)
+max_per_day: 6
+
+# Повторные попытки при ошибке
+retry:
+  attempts: 3
+  backoff_seconds: 60
+
+# Запускать Chrome в фоновом режиме (без окна).
+# При первом запуске лучше false, чтобы увидеть процесс и пройти возможную капчу.
+headless: false

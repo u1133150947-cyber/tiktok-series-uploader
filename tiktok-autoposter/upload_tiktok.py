@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""
+TikTok auto-uploader: публикует mp4-ролики из папки по порядку (001.mp4 -> 020.mp4).
+
+Авторизация — через cookies.txt (Netscape формат), экспортированный из браузера.
+Подробности — см. README.md.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+try:
+    from tiktok_uploader.upload import upload_video
+except ImportError:
+    print(
+        "ОШИБКА: пакет tiktok-uploader не установлен.\n"
+        "Выполните: pip install -r requirements.txt",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+LOG = logging.getLogger("tiktok-autoposter")
+
+
+# --------------------------- утилиты --------------------------- #
+
+def setup_logging(log_path: Path) -> None:
+    LOG.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+
+    sh = logging.StreamHandler(sys.stdout)
+    sh.setFormatter(fmt)
+    LOG.addHandler(sh)
+
+    fh = RotatingFileHandler(log_path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    LOG.addHandler(fh)
+
+
+def natural_key(s: str) -> list:
+    """Натуральная сортировка: '2.mp4' < '10.mp4'."""
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", s)]
+
+
+def sha1_of(path: Path, chunk: int = 1 << 20) -> str:
+    h = hashlib.sha1()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    # значения по умолчанию
+    cfg.setdefault("state_file", "progress.json")
+    cfg.setdefault("caption_template", "Part {n}/{total}")
+    cfg.setdefault("hashtags", [])
+    cfg.setdefault("mode", "once")
+    cfg.setdefault("interval_minutes", 180)
+    cfg.setdefault("max_per_day", 6)
+    cfg.setdefault("retry", {})
+    cfg["retry"].setdefault("attempts", 3)
+    cfg["retry"].setdefault("backoff_seconds", 60)
+    cfg.setdefault("headless", False)
+    return cfg
+
+
+def load_state(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"posted": []}
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_state(path: Path, state: dict[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+    tmp.replace(path)
+
+
+def posted_today(state: dict[str, Any]) -> int:
+    today = datetime.now(timezone.utc).date()
+    n = 0
+    for rec in state.get("posted", []):
+        ts = rec.get("posted_at")
+        if not ts:
+            continue
+        try:
+            d = datetime.fromisoformat(ts).date()
+        except ValueError:
+            continue
+        if d == today:
+            n += 1
+    return n
+
+
+def build_caption(template: str, hashtags: list[str], n: int, total: int, name: str) -> str:
+    base = template.format(n=n, total=total, name=name)
+    tags = " ".join(f"#{t.lstrip('#')}" for t in hashtags)
+    return f"{base} {tags}".strip()
+
+
+def scan_videos(folder: Path) -> list[Path]:
+    files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".mp4"]
+    files.sort(key=lambda p: natural_key(p.name))
+    return files
+
+
+def pending(files: list[Path], state: dict[str, Any]) -> list[Path]:
+    done_names = {rec["file"] for rec in state.get("posted", []) if rec.get("status") == "ok"}
+    return [p for p in files if p.name not in done_names]
+
+
+# --------------------------- публикация --------------------------- #
+
+def publish_one(
+    video: Path,
+    description: str,
+    cookies_path: Path,
+    headless: bool,
+    retry_cfg: dict[str, Any],
+) -> None:
+    attempts = int(retry_cfg["attempts"])
+    backoff = int(retry_cfg["backoff_seconds"])
+    last_err: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            LOG.info("Публикация %s (попытка %d/%d)", video.name, attempt, attempts)
+            upload_video(
+                filename=str(video),
+                description=description,
+                cookies=str(cookies_path),
+                headless=headless,
+            )
+            LOG.info("OK: %s", video.name)
+            return
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            LOG.warning("Ошибка публикации %s: %s", video.name, e)
+            if attempt < attempts:
+                LOG.info("Жду %d с перед повтором…", backoff)
+                time.sleep(backoff)
+                backoff *= 2
+    raise RuntimeError(f"Не удалось опубликовать {video.name}: {last_err}")
+
+
+# --------------------------- основной поток --------------------------- #
+
+def run(cfg: dict[str, Any], state_path: Path, mode: str, dry_run: bool) -> int:
+    folder = Path(cfg["folder"]).expanduser()
+    if not folder.is_dir():
+        LOG.error("Папка не найдена: %s", folder)
+        return 2
+
+    cookies_path = Path(cfg["cookies"]).expanduser()
+    if not dry_run and not cookies_path.exists():
+        LOG.error("Файл cookies не найден: %s", cookies_path)
+        return 2
+
+    files = scan_videos(folder)
+    if not files:
+        LOG.warning("В папке нет .mp4 файлов: %s", folder)
+        return 0
+    total = len(files)
+
+    state = load_state(state_path)
+    queue = pending(files, state)
+    LOG.info("Всего роликов: %d, осталось: %d", total, len(queue))
+
+    if not queue:
+        LOG.info("Все ролики уже опубликованы.")
+        return 0
+
+    if dry_run:
+        for p in queue:
+            n = files.index(p) + 1
+            cap = build_caption(cfg["caption_template"], cfg["hashtags"], n, total, p.stem)
+            LOG.info("DRY-RUN [%d/%d] %s -> %s", n, total, p.name, cap)
+        return 0
+
+    interval = int(cfg["interval_minutes"]) * 60
+    max_per_day = int(cfg["max_per_day"])
+
+    to_publish = queue if mode in ("all_now", "interval") else queue[:1]
+
+    for i, video in enumerate(to_publish):
+        if posted_today(state) >= max_per_day:
+            LOG.warning("Достигнут дневной лимит %d. Останавливаюсь.", max_per_day)
+            break
+
+        n = files.index(video) + 1
+        caption = build_caption(cfg["caption_template"], cfg["hashtags"], n, total, video.stem)
+        digest = sha1_of(video)
+
+        try:
+            publish_one(video, caption, cookies_path, cfg["headless"], cfg["retry"])
+            state.setdefault("posted", []).append({
+                "file": video.name,
+                "index": n,
+                "sha1": digest,
+                "caption": caption,
+                "posted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "status": "ok",
+            })
+            save_state(state_path, state)
+        except Exception as e:  # noqa: BLE001
+            state.setdefault("posted", []).append({
+                "file": video.name,
+                "index": n,
+                "sha1": digest,
+                "error": str(e),
+                "posted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "status": "error",
+            })
+            save_state(state_path, state)
+            LOG.error("Прерываюсь из-за ошибки на %s", video.name)
+            return 1
+
+        if mode in ("all_now", "interval") and i < len(to_publish) - 1:
+            next_at = datetime.now() + timedelta(seconds=interval)
+            LOG.info("Следующий пост в %s (через %d мин)", next_at.strftime("%H:%M:%S"), interval // 60)
+            time.sleep(interval)
+
+    LOG.info("Готово.")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="TikTok auto-uploader (по порядку).")
+    parser.add_argument("--config", default="config.yaml", help="Путь к config.yaml")
+    g = parser.add_mutually_exclusive_group()
+    g.add_argument("--once", action="store_true", help="Опубликовать один следующий ролик")
+    g.add_argument("--all", action="store_true", help="Опубликовать все оставшиеся подряд с паузой")
+    g.add_argument("--dry-run", action="store_true", help="Показать очередь без публикации")
+    args = parser.parse_args()
+
+    base = Path(__file__).resolve().parent
+    os.chdir(base)
+
+    cfg_path = Path(args.config)
+    if not cfg_path.is_absolute():
+        cfg_path = base / cfg_path
+    if not cfg_path.exists():
+        print(f"Не найден config: {cfg_path}", file=sys.stderr)
+        return 2
+
+    cfg = load_config(cfg_path)
+    state_path = Path(cfg["state_file"])
+    if not state_path.is_absolute():
+        state_path = base / state_path
+
+    setup_logging(base / "upload.log")
+
+    if args.dry_run:
+        return run(cfg, state_path, mode="once", dry_run=True)
+    if args.all:
+        return run(cfg, state_path, mode="all_now", dry_run=False)
+    if args.once:
+        return run(cfg, state_path, mode="once", dry_run=False)
+    # по умолчанию — режим из конфига
+    return run(cfg, state_path, mode=cfg["mode"], dry_run=False)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
