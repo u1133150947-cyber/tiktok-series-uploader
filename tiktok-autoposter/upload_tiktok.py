@@ -149,12 +149,16 @@ def publish_one(
     for attempt in range(1, attempts + 1):
         try:
             LOG.info("Публикация %s (попытка %d/%d)", video.name, attempt, attempts)
-            upload_video(
+            failed = upload_video(
                 filename=str(video),
                 description=description,
                 cookies=str(cookies_path),
                 headless=headless,
             )
+            # tiktok_uploader НЕ бросает исключение — возвращает список failed видео.
+            # Пусто/None => успех. Любой непустой результат => ошибка.
+            if failed:
+                raise RuntimeError(f"библиотека вернула failed={failed!r}")
             LOG.info("OK: %s", video.name)
             return
         except Exception as e:  # noqa: BLE001
@@ -182,6 +186,21 @@ def ask_count(remaining: int) -> int:
             if 1 <= n <= remaining:
                 return n
         print(f"  Введите число от 1 до {remaining} или нажмите Enter.")
+
+
+def ask_delay() -> int:
+    """Интерактивно спросить задержку между публикациями. Enter = без задержки. Возвращает секунды."""
+    while True:
+        raw = input(
+            "\nЗадержка между публикациями в минутах? (Enter = без задержки): "
+        ).strip()
+        if raw == "":
+            return 0
+        if raw.isdigit():
+            n = int(raw)
+            if n >= 0:
+                return n * 60
+        print("  Введите целое число минут (>=0) или нажмите Enter.")
 
 
 def ask_folder(default: str | None = None) -> str:
@@ -273,7 +292,6 @@ def run(
             LOG.info("DRY-RUN [%d/%d] %s -> %s", n, total, p.name, cap)
         return 0
 
-    interval = int(cfg["interval_minutes"]) * 60
     max_per_day = int(cfg.get("max_per_day") or 0)  # 0 / None = без лимита
 
     if count is not None:
@@ -289,6 +307,13 @@ def run(
     if not to_publish:
         LOG.info("Нечего публиковать.")
         return 0
+
+    # Спрашиваем задержку, если будем грузить больше одного и режим интерактивный.
+    if len(to_publish) > 1 and mode == "ask":
+        interval = ask_delay()
+    else:
+        interval = int(cfg.get("interval_minutes") or 0) * 60
+
     LOG.info("К публикации: %d ролик(ов)", len(to_publish))
 
     for i, video in enumerate(to_publish):
