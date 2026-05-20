@@ -252,6 +252,71 @@ def pick_subfolder(parent: Path) -> str | None:
         print("  Введи номер из списка.")
 
 
+def show_status(files: list[Path], state: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """Вывести в консоль статус: что уже выложено, что с ошибкой, что осталось.
+    Возвращает (ok_names, error_names, pending_names)."""
+    ok, errors = [], []
+    for rec in state.get("posted", []):
+        if rec.get("status") == "ok":
+            ok.append(rec["file"])
+        elif rec.get("status") == "error":
+            errors.append(rec["file"])
+    ok_set = set(ok)
+    pending_names = [p.name for p in files if p.name not in ok_set]
+
+    print("\n=== Статус загрузки ===")
+    print(f"  Всего в папке:        {len(files)}")
+    print(f"  Уже опубликовано:     {len(ok)}")
+    print(f"  Ошибок (можно повтор):{len(errors)}")
+    print(f"  Осталось в очереди:   {len(pending_names)}")
+    if ok:
+        last = ok[-5:]
+        print(f"  Последние выложенные: {', '.join(last)}")
+    if pending_names:
+        first = pending_names[:5]
+        print(f"  Следующие на очереди: {', '.join(first)}")
+    return ok, errors, pending_names
+
+
+def ask_resume_mode(files: list[Path], state: dict[str, Any], state_path: Path) -> list[Path]:
+    """Меню старта: продолжить / начать заново / начать с номера N.
+    Возвращает финальный список файлов для публикации (по порядку)."""
+    ok, _errors, pending_names = show_status(files, state)
+
+    print("\nЧто делаем?")
+    print("  [1] Продолжить с места остановки (по умолчанию)")
+    print("  [2] Начать заново с первого ролика (очистить историю)")
+    print("  [3] Начать с конкретного номера")
+    print("  [4] Только показать список и выйти")
+    while True:
+        raw = input("Выбор (Enter = 1): ").strip()
+        if raw in ("", "1"):
+            return [p for p in files if p.name not in set(ok)]
+        if raw == "2":
+            confirm = input(
+                f"  Точно сбросить историю ({len(ok)} записей) и начать с {files[0].name}? (y/N): "
+            ).strip().lower()
+            if confirm == "y":
+                state["posted"] = []
+                save_state(state_path, state)
+                LOG.info("История очищена. Старт с первого ролика.")
+                return list(files)
+            print("  Отмена сброса.")
+            continue
+        if raw == "3":
+            while True:
+                num = input(f"  С какого номера начать? (1-{len(files)}): ").strip()
+                if num.isdigit() and 1 <= int(num) <= len(files):
+                    idx = int(num) - 1
+                    # пометим всё, что ДО этого номера, как уже сделанное (чтобы не трогать)
+                    skip_names = {files[i].name for i in range(idx)}
+                    return [p for p in files[idx:] if p.name not in set(ok)] or list(files[idx:])
+                print("  Введи корректный номер.")
+        if raw == "4":
+            sys.exit(0)
+        print("  Введи 1, 2, 3 или 4.")
+
+
 def run(
     cfg: dict[str, Any],
     state_path: Path,
@@ -259,6 +324,8 @@ def run(
     dry_run: bool,
     count: int | None = None,
     folder_override: str | None = None,
+    resume_choice: str | None = None,
+    from_index: int | None = None,
 ) -> int:
     folder_str = folder_override or cfg.get("folder") or ""
     if not folder_str or not Path(folder_str).expanduser().is_dir():
