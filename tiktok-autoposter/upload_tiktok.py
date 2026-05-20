@@ -359,11 +359,28 @@ def run(
     total = len(files)
 
     state = load_state(state_path)
-    queue = pending(files, state)
-    LOG.info("Всего роликов: %d, осталось: %d", total, len(queue))
+
+    # CLI-режимы возобновления (имеют приоритет над интерактивным меню)
+    if resume_choice == "reset":
+        LOG.info("Сброс истории по флагу --reset (было %d записей).", len(state.get("posted", [])))
+        state["posted"] = []
+        save_state(state_path, state)
+    if from_index is not None:
+        if not (1 <= from_index <= total):
+            LOG.error("--from %d вне диапазона 1..%d", from_index, total)
+            return 2
+        ok_names = {rec["file"] for rec in state.get("posted", []) if rec.get("status") == "ok"}
+        queue = [p for p in files[from_index - 1:] if p.name not in ok_names]
+    elif mode == "ask" and not dry_run and count is None:
+        # Интерактивное меню «продолжить / заново / с номера»
+        queue = ask_resume_mode(files, state, state_path)
+    else:
+        queue = pending(files, state)
+
+    LOG.info("Всего роликов: %d, в очереди: %d", total, len(queue))
 
     if not queue:
-        LOG.info("Все ролики уже опубликованы.")
+        LOG.info("Очередь пуста — публиковать нечего.")
         return 0
 
     if dry_run:
@@ -461,6 +478,18 @@ def main() -> int:
         "--dir", "--folder", dest="folder", default=None,
         help="Путь к папке с видео. Перебивает folder из config.yaml.",
     )
+    parser.add_argument(
+        "--reset", action="store_true",
+        help="Очистить progress.json и начать с первого ролика.",
+    )
+    parser.add_argument(
+        "--from", dest="from_index", type=int, default=None,
+        help="Начать с ролика под номером N (1-based, по порядку в папке).",
+    )
+    parser.add_argument(
+        "--status", action="store_true",
+        help="Показать статус загрузки (что выложено, что осталось) и выйти.",
+    )
     g = parser.add_mutually_exclusive_group()
     g.add_argument("--once", action="store_true", help="Опубликовать один следующий ролик")
     g.add_argument("--all", action="store_true", help="Опубликовать все оставшиеся подряд с паузой")
@@ -486,16 +515,32 @@ def main() -> int:
 
     setup_logging(base / "upload.log")
 
+    resume_choice = "reset" if args.reset else None
+
+    if args.status:
+        folder_str = args.folder or cfg.get("folder") or ""
+        if not folder_str or not Path(folder_str).expanduser().is_dir():
+            folder_str = ask_folder(cfg.get("folder"))
+        folder = Path(folder_str).expanduser()
+        if not any(f.suffix.lower() == ".mp4" for f in folder.iterdir() if f.is_file()):
+            picked = pick_subfolder(folder)
+            if picked:
+                folder = Path(picked)
+        files = scan_videos(folder)
+        state = load_state(state_path)
+        show_status(files, state)
+        return 0
+
     if args.dry_run:
-        return run(cfg, state_path, mode="all_now", dry_run=True, count=args.count, folder_override=args.folder)
+        return run(cfg, state_path, mode="all_now", dry_run=True, count=args.count, folder_override=args.folder, resume_choice=resume_choice, from_index=args.from_index)
     if args.all:
-        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder)
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder, resume_choice=resume_choice, from_index=args.from_index)
     if args.once:
-        return run(cfg, state_path, mode="once", dry_run=False, count=1, folder_override=args.folder)
+        return run(cfg, state_path, mode="once", dry_run=False, count=1, folder_override=args.folder, resume_choice=resume_choice, from_index=args.from_index)
     if args.count is not None:
-        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder)
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder, resume_choice=resume_choice, from_index=args.from_index)
     # по умолчанию — режим из конфига (обычно "ask")
-    return run(cfg, state_path, mode=cfg["mode"], dry_run=False, folder_override=args.folder)
+    return run(cfg, state_path, mode=cfg["mode"], dry_run=False, folder_override=args.folder, resume_choice=resume_choice, from_index=args.from_index)
 
 
 if __name__ == "__main__":
