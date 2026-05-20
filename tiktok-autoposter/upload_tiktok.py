@@ -184,17 +184,34 @@ def ask_count(remaining: int) -> int:
         print(f"  Введите число от 1 до {remaining} или нажмите Enter.")
 
 
+def ask_folder(default: str | None = None) -> str:
+    """Интерактивно спросить путь к папке с видео."""
+    while True:
+        hint = f"\n  (Enter = {default})" if default else ""
+        raw = input(f"\nУкажи путь к папке с видео{hint}\n> ").strip().strip('"').strip("'")
+        if raw == "" and default:
+            raw = default
+        if raw and Path(raw).expanduser().is_dir():
+            return raw
+        print(f"  Папка не найдена: {raw or '(пусто)'}. Попробуй ещё раз.")
+
+
 def run(
     cfg: dict[str, Any],
     state_path: Path,
     mode: str,
     dry_run: bool,
     count: int | None = None,
+    folder_override: str | None = None,
 ) -> int:
-    folder = Path(cfg["folder"]).expanduser()
+    folder_str = folder_override or cfg.get("folder") or ""
+    if not folder_str or not Path(folder_str).expanduser().is_dir():
+        folder_str = ask_folder(cfg.get("folder"))
+    folder = Path(folder_str).expanduser()
     if not folder.is_dir():
         LOG.error("Папка не найдена: %s", folder)
         return 2
+    LOG.info("Папка с видео: %s", folder)
 
     cookies_path = Path(cfg["cookies"]).expanduser()
     if not dry_run and not cookies_path.exists():
@@ -296,6 +313,10 @@ def main() -> int:
         "--caption", default=None,
         help="Переопределить описание для этой публикации (иначе берётся из config.yaml).",
     )
+    parser.add_argument(
+        "--dir", "--folder", dest="folder", default=None,
+        help="Путь к папке с видео. Перебивает folder из config.yaml.",
+    )
     g = parser.add_mutually_exclusive_group()
     g.add_argument("--once", action="store_true", help="Опубликовать один следующий ролик")
     g.add_argument("--all", action="store_true", help="Опубликовать все оставшиеся подряд с паузой")
@@ -322,15 +343,15 @@ def main() -> int:
     setup_logging(base / "upload.log")
 
     if args.dry_run:
-        return run(cfg, state_path, mode="all_now", dry_run=True, count=args.count)
+        return run(cfg, state_path, mode="all_now", dry_run=True, count=args.count, folder_override=args.folder)
     if args.all:
-        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count)
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder)
     if args.once:
-        return run(cfg, state_path, mode="once", dry_run=False, count=1)
+        return run(cfg, state_path, mode="once", dry_run=False, count=1, folder_override=args.folder)
     if args.count is not None:
-        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count)
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder)
     # по умолчанию — режим из конфига (обычно "ask")
-    return run(cfg, state_path, mode=cfg["mode"], dry_run=False)
+    return run(cfg, state_path, mode=cfg["mode"], dry_run=False, folder_override=args.folder)
 
 
 if __name__ == "__main__":
