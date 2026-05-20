@@ -69,11 +69,14 @@ def load_config(path: Path) -> dict[str, Any]:
         cfg = yaml.safe_load(f) or {}
     # значения по умолчанию
     cfg.setdefault("state_file", "progress.json")
-    cfg.setdefault("caption_template", "Part {n}/{total}")
+    cfg.setdefault(
+        "caption_template",
+        "К нам можно зайти с Пиратки и Официалки connect 1.inferno-rust.ru",
+    )
     cfg.setdefault("hashtags", [])
-    cfg.setdefault("mode", "once")
+    cfg.setdefault("mode", "ask")
     cfg.setdefault("interval_minutes", 180)
-    cfg.setdefault("max_per_day", 6)
+    cfg.setdefault("max_per_day", 0)
     cfg.setdefault("retry", {})
     cfg["retry"].setdefault("attempts", 3)
     cfg["retry"].setdefault("backoff_seconds", 60)
@@ -112,8 +115,11 @@ def posted_today(state: dict[str, Any]) -> int:
 
 
 def build_caption(template: str, hashtags: list[str], n: int, total: int, name: str) -> str:
-    base = template.format(n=n, total=total, name=name)
-    tags = " ".join(f"#{t.lstrip('#')}" for t in hashtags)
+    try:
+        base = template.format(n=n, total=total, name=name)
+    except (KeyError, IndexError):
+        base = template
+    tags = " ".join(f"#{t.lstrip('#')}" for t in (hashtags or []))
     return f"{base} {tags}".strip()
 
 
@@ -163,7 +169,28 @@ def publish_one(
 
 # --------------------------- основной поток --------------------------- #
 
-def run(cfg: dict[str, Any], state_path: Path, mode: str, dry_run: bool) -> int:
+def ask_count(remaining: int) -> int:
+    """Интерактивно спросить сколько роликов публиковать. Enter = все."""
+    while True:
+        raw = input(
+            f"\nСколько роликов опубликовать? (1-{remaining}, Enter = все {remaining}): "
+        ).strip()
+        if raw == "":
+            return remaining
+        if raw.isdigit():
+            n = int(raw)
+            if 1 <= n <= remaining:
+                return n
+        print(f"  Введите число от 1 до {remaining} или нажмите Enter.")
+
+
+def run(
+    cfg: dict[str, Any],
+    state_path: Path,
+    mode: str,
+    dry_run: bool,
+    count: int | None = None,
+) -> int:
     folder = Path(cfg["folder"]).expanduser()
     if not folder.is_dir():
         LOG.error("Папка не найдена: %s", folder)
@@ -196,12 +223,25 @@ def run(cfg: dict[str, Any], state_path: Path, mode: str, dry_run: bool) -> int:
         return 0
 
     interval = int(cfg["interval_minutes"]) * 60
-    max_per_day = int(cfg["max_per_day"])
+    max_per_day = int(cfg.get("max_per_day") or 0)  # 0 / None = без лимита
 
-    to_publish = queue if mode in ("all_now", "interval") else queue[:1]
+    if count is not None:
+        to_publish = queue[: max(count, 0)]
+    elif mode == "ask":
+        n = ask_count(len(queue))
+        to_publish = queue[:n]
+    elif mode in ("all_now", "interval"):
+        to_publish = queue
+    else:  # once
+        to_publish = queue[:1]
+
+    if not to_publish:
+        LOG.info("Нечего публиковать.")
+        return 0
+    LOG.info("К публикации: %d ролик(ов)", len(to_publish))
 
     for i, video in enumerate(to_publish):
-        if posted_today(state) >= max_per_day:
+        if max_per_day > 0 and posted_today(state) >= max_per_day:
             LOG.warning("Достигнут дневной лимит %d. Останавливаюсь.", max_per_day)
             break
 
@@ -233,9 +273,12 @@ def run(cfg: dict[str, Any], state_path: Path, mode: str, dry_run: bool) -> int:
             LOG.error("Прерываюсь из-за ошибки на %s", video.name)
             return 1
 
-        if mode in ("all_now", "interval") and i < len(to_publish) - 1:
+        if i < len(to_publish) - 1 and interval > 0:
             next_at = datetime.now() + timedelta(seconds=interval)
-            LOG.info("Следующий пост в %s (через %d мин)", next_at.strftime("%H:%M:%S"), interval // 60)
+            LOG.info(
+                "Следующий пост в %s (через %d мин)",
+                next_at.strftime("%H:%M:%S"), interval // 60,
+            )
             time.sleep(interval)
 
     LOG.info("Готово.")
@@ -245,6 +288,14 @@ def run(cfg: dict[str, Any], state_path: Path, mode: str, dry_run: bool) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="TikTok auto-uploader (по порядку).")
     parser.add_argument("--config", default="config.yaml", help="Путь к config.yaml")
+    parser.add_argument(
+        "--count", type=int, default=None,
+        help="Сколько роликов опубликовать (по порядку). Без флага — спросит интерактивно.",
+    )
+    parser.add_argument(
+        "--caption", default=None,
+        help="Переопределить описание для этой публикации (иначе берётся из config.yaml).",
+    )
     g = parser.add_mutually_exclusive_group()
     g.add_argument("--once", action="store_true", help="Опубликовать один следующий ролик")
     g.add_argument("--all", action="store_true", help="Опубликовать все оставшиеся подряд с паузой")
@@ -262,6 +313,8 @@ def main() -> int:
         return 2
 
     cfg = load_config(cfg_path)
+    if args.caption is not None:
+        cfg["caption_template"] = args.caption
     state_path = Path(cfg["state_file"])
     if not state_path.is_absolute():
         state_path = base / state_path
@@ -269,12 +322,14 @@ def main() -> int:
     setup_logging(base / "upload.log")
 
     if args.dry_run:
-        return run(cfg, state_path, mode="once", dry_run=True)
+        return run(cfg, state_path, mode="all_now", dry_run=True, count=args.count)
     if args.all:
-        return run(cfg, state_path, mode="all_now", dry_run=False)
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count)
     if args.once:
-        return run(cfg, state_path, mode="once", dry_run=False)
-    # по умолчанию — режим из конфига
+        return run(cfg, state_path, mode="once", dry_run=False, count=1)
+    if args.count is not None:
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count)
+    # по умолчанию — режим из конфига (обычно "ask")
     return run(cfg, state_path, mode=cfg["mode"], dry_run=False)
 
 
