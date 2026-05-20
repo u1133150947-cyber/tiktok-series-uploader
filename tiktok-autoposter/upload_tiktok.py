@@ -196,6 +196,29 @@ def ask_folder(default: str | None = None) -> str:
         print(f"  Папка не найдена: {raw or '(пусто)'}. Попробуй ещё раз.")
 
 
+def pick_subfolder(parent: Path) -> str | None:
+    """Показать подпапки и дать выбрать по номеру. None — если подпапок нет."""
+    subs = sorted(
+        [p for p in parent.iterdir() if p.is_dir()],
+        key=lambda p: natural_key(p.name),
+    )
+    # оставим только те, где есть mp4
+    subs_with_video = [p for p in subs if any(f.suffix.lower() == ".mp4" for f in p.iterdir() if f.is_file())]
+    if not subs_with_video:
+        return None
+    print(f"\nНайдены папки с видео в {parent}:")
+    for i, p in enumerate(subs_with_video, 1):
+        n_mp4 = sum(1 for f in p.iterdir() if f.is_file() and f.suffix.lower() == ".mp4")
+        print(f"  [{i}] {p.name}  ({n_mp4} mp4)")
+    while True:
+        raw = input(f"\nВыбери папку (1-{len(subs_with_video)}): ").strip()
+        if raw.isdigit():
+            n = int(raw)
+            if 1 <= n <= len(subs_with_video):
+                return str(subs_with_video[n - 1])
+        print("  Введи номер из списка.")
+
+
 def run(
     cfg: dict[str, Any],
     state_path: Path,
@@ -211,6 +234,17 @@ def run(
     if not folder.is_dir():
         LOG.error("Папка не найдена: %s", folder)
         return 2
+
+    # Если в папке нет mp4, но есть подпапки с mp4 — предложить выбрать по номеру.
+    has_mp4 = any(f.is_file() and f.suffix.lower() == ".mp4" for f in folder.iterdir())
+    if not has_mp4:
+        picked = pick_subfolder(folder)
+        if picked:
+            folder = Path(picked)
+        else:
+            LOG.error("В %s нет .mp4 и подпапок с .mp4", folder)
+            return 2
+
     LOG.info("Папка с видео: %s", folder)
 
     cookies_path = Path(cfg["cookies"]).expanduser()
