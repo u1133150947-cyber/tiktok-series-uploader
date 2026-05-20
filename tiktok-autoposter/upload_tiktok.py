@@ -292,7 +292,6 @@ def run(
             LOG.info("DRY-RUN [%d/%d] %s -> %s", n, total, p.name, cap)
         return 0
 
-    interval = int(cfg["interval_minutes"]) * 60
     max_per_day = int(cfg.get("max_per_day") or 0)  # 0 / None = без лимита
 
     if count is not None:
@@ -308,6 +307,13 @@ def run(
     if not to_publish:
         LOG.info("Нечего публиковать.")
         return 0
+
+    # Спрашиваем задержку, если будем грузить больше одного и режим интерактивный.
+    if len(to_publish) > 1 and mode == "ask":
+        interval = ask_delay()
+    else:
+        interval = int(cfg.get("interval_minutes") or 0) * 60
+
     LOG.info("К публикации: %d ролик(ов)", len(to_publish))
 
     for i, video in enumerate(to_publish):
