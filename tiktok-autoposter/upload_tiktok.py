@@ -184,17 +184,34 @@ def ask_count(remaining: int) -> int:
         print(f"  Введите число от 1 до {remaining} или нажмите Enter.")
 
 
+def ask_folder(default: str | None = None) -> str:
+    """Интерактивно спросить путь к папке с видео."""
+    while True:
+        hint = f"\n  (Enter = {default})" if default else ""
+        raw = input(f"\nУкажи путь к папке с видео{hint}\n> ").strip().strip('"').strip("'")
+        if raw == "" and default:
+            raw = default
+        if raw and Path(raw).expanduser().is_dir():
+            return raw
+        print(f"  Папка не найдена: {raw or '(пусто)'}. Попробуй ещё раз.")
+
+
 def run(
     cfg: dict[str, Any],
     state_path: Path,
     mode: str,
     dry_run: bool,
     count: int | None = None,
+    folder_override: str | None = None,
 ) -> int:
-    folder = Path(cfg["folder"]).expanduser()
+    folder_str = folder_override or cfg.get("folder") or ""
+    if not folder_str or not Path(folder_str).expanduser().is_dir():
+        folder_str = ask_folder(cfg.get("folder"))
+    folder = Path(folder_str).expanduser()
     if not folder.is_dir():
         LOG.error("Папка не найдена: %s", folder)
         return 2
+    LOG.info("Папка с видео: %s", folder)
 
     cookies_path = Path(cfg["cookies"]).expanduser()
     if not dry_run and not cookies_path.exists():
