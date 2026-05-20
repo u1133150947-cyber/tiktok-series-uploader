@@ -42,3 +42,9 @@ headless: false
 # ВАЖНО: TikTok в 2026 сломан на Chrome (stale element reference при загрузке).
 # Используй firefox — установи Firefox с https://www.mozilla.org/firefox/
 browser: "firefox"
+
+# Движок аплоада:
+#   custom — наш Selenium-аплоадер, который сам закрывает модалки TikTok
+#            (рекомендуется, исправляет ElementClickInterceptedException).
+#   lib    — внешняя библиотека tiktok-uploader (падает на модалках TikTok Studio).
+engine: "custom"

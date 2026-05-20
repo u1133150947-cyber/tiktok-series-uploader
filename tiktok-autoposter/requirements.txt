@@ -1,2 +1,3 @@
 tiktok-uploader>=1.0.7
 pyyaml>=6.0
+selenium>=4.20
