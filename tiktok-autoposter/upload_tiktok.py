@@ -234,6 +234,17 @@ def run(
     if not folder.is_dir():
         LOG.error("Папка не найдена: %s", folder)
         return 2
+
+    # Если в папке нет mp4, но есть подпапки с mp4 — предложить выбрать по номеру.
+    has_mp4 = any(f.is_file() and f.suffix.lower() == ".mp4" for f in folder.iterdir())
+    if not has_mp4:
+        picked = pick_subfolder(folder)
+        if picked:
+            folder = Path(picked)
+        else:
+            LOG.error("В %s нет .mp4 и подпапок с .mp4", folder)
+            return 2
+
     LOG.info("Папка с видео: %s", folder)
 
     cookies_path = Path(cfg["cookies"]).expanduser()
