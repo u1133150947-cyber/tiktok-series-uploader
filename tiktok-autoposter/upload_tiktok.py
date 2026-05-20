@@ -313,6 +313,10 @@ def main() -> int:
         "--caption", default=None,
         help="Переопределить описание для этой публикации (иначе берётся из config.yaml).",
     )
+    parser.add_argument(
+        "--dir", "--folder", dest="folder", default=None,
+        help="Путь к папке с видео. Перебивает folder из config.yaml.",
+    )
     g = parser.add_mutually_exclusive_group()
     g.add_argument("--once", action="store_true", help="Опубликовать один следующий ролик")
     g.add_argument("--all", action="store_true", help="Опубликовать все оставшиеся подряд с паузой")
@@ -339,15 +343,15 @@ def main() -> int:
     setup_logging(base / "upload.log")
 
     if args.dry_run:
-        return run(cfg, state_path, mode="all_now", dry_run=True, count=args.count)
+        return run(cfg, state_path, mode="all_now", dry_run=True, count=args.count, folder_override=args.folder)
     if args.all:
-        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count)
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder)
     if args.once:
-        return run(cfg, state_path, mode="once", dry_run=False, count=1)
+        return run(cfg, state_path, mode="once", dry_run=False, count=1, folder_override=args.folder)
     if args.count is not None:
-        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count)
+        return run(cfg, state_path, mode="all_now", dry_run=False, count=args.count, folder_override=args.folder)
     # по умолчанию — режим из конфига (обычно "ask")
-    return run(cfg, state_path, mode=cfg["mode"], dry_run=False)
+    return run(cfg, state_path, mode=cfg["mode"], dry_run=False, folder_override=args.folder)
 
 
 if __name__ == "__main__":
