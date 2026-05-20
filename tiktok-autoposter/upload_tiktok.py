@@ -81,6 +81,7 @@ def load_config(path: Path) -> dict[str, Any]:
     cfg["retry"].setdefault("attempts", 3)
     cfg["retry"].setdefault("backoff_seconds", 60)
     cfg.setdefault("headless", False)
+    cfg.setdefault("browser", "firefox")
     return cfg
 
 
@@ -142,6 +143,7 @@ def publish_one(
     cookies_path: Path,
     headless: bool,
     retry_cfg: dict[str, Any],
+    browser: str = "firefox",
 ) -> None:
     attempts = int(retry_cfg["attempts"])
     backoff = int(retry_cfg["backoff_seconds"])
@@ -154,6 +156,7 @@ def publish_one(
                 description=description,
                 cookies=str(cookies_path),
                 headless=headless,
+                browser=browser,
             )
             # tiktok_uploader НЕ бросает исключение — возвращает список failed видео.
             # Пусто/None => успех. Любой непустой результат => ошибка.
@@ -326,7 +329,10 @@ def run(
         digest = sha1_of(video)
 
         try:
-            publish_one(video, caption, cookies_path, cfg["headless"], cfg["retry"])
+            publish_one(
+                video, caption, cookies_path,
+                cfg["headless"], cfg["retry"], cfg.get("browser", "firefox"),
+            )
             state.setdefault("posted", []).append({
                 "file": video.name,
                 "index": n,
