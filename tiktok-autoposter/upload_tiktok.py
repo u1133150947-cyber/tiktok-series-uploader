@@ -23,14 +23,11 @@ from typing import Any
 import yaml
 
 try:
-    from tiktok_uploader.upload import upload_video
+    from tiktok_uploader.upload import upload_video  # внешняя библиотека (engine=lib)
 except ImportError:
-    print(
-        "ОШИБКА: пакет tiktok-uploader не установлен.\n"
-        "Выполните: pip install -r requirements.txt",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+    upload_video = None  # type: ignore[assignment]
+
+from custom_uploader import upload_video_custom
 
 
 LOG = logging.getLogger("tiktok-autoposter")
@@ -82,6 +79,7 @@ def load_config(path: Path) -> dict[str, Any]:
     cfg["retry"].setdefault("backoff_seconds", 60)
     cfg.setdefault("headless", False)
     cfg.setdefault("browser", "firefox")
+    cfg.setdefault("engine", "custom")
     return cfg
 
 
@@ -144,6 +142,7 @@ def publish_one(
     headless: bool,
     retry_cfg: dict[str, Any],
     browser: str = "firefox",
+    engine: str = "custom",
 ) -> None:
     attempts = int(retry_cfg["attempts"])
     backoff = int(retry_cfg["backoff_seconds"])
@@ -151,17 +150,29 @@ def publish_one(
     for attempt in range(1, attempts + 1):
         try:
             LOG.info("Публикация %s (попытка %d/%d)", video.name, attempt, attempts)
-            failed = upload_video(
-                filename=str(video),
-                description=description,
-                cookies=str(cookies_path),
-                headless=headless,
-                browser=browser,
-            )
-            # tiktok_uploader НЕ бросает исключение — возвращает список failed видео.
-            # Пусто/None => успех. Любой непустой результат => ошибка.
-            if failed:
-                raise RuntimeError(f"библиотека вернула failed={failed!r}")
+            if engine == "lib":
+                if upload_video is None:
+                    raise RuntimeError(
+                        "Пакет tiktok-uploader не установлен. "
+                        "Поставь его (pip install tiktok-uploader) или переключи engine на 'custom'."
+                    )
+                failed = upload_video(
+                    filename=str(video),
+                    description=description,
+                    cookies=str(cookies_path),
+                    headless=headless,
+                    browser=browser,
+                )
+                if failed:
+                    raise RuntimeError(f"библиотека вернула failed={failed!r}")
+            else:
+                # Наш аплоадер — сам гасит модалки TikTok Studio
+                upload_video_custom(
+                    filename=str(video),
+                    description=description,
+                    cookies=str(cookies_path),
+                    headless=headless,
+                )
             LOG.info("OK: %s", video.name)
             return
         except Exception as e:  # noqa: BLE001
@@ -332,6 +343,7 @@ def run(
             publish_one(
                 video, caption, cookies_path,
                 cfg["headless"], cfg["retry"], cfg.get("browser", "firefox"),
+                engine=cfg.get("engine", "custom"),
             )
             state.setdefault("posted", []).append({
                 "file": video.name,
